@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type ModelKey = "nano-banana-pro" | "nano-banana-2" | "gpt-image-2";
+type ModelKey = "nano-banana-pro" | "nano-banana-3" | "gpt-image-2.6";
 
 type JobStatus = "pending" | "done" | "failed";
 
@@ -44,15 +44,25 @@ const MODEL_INFO: Record<ModelKey, { label: string; blurb: string }> = {
     label: "Nano Banana Pro",
     blurb: "Highest quality — best for detailed edits and complex scenes",
   },
-  "nano-banana-2": {
-    label: "Nano Banana 2",
-    blurb: "Fast and efficient — great for quick generations",
+  "nano-banana-3": {
+    label: "Nano Banana 3",
+    blurb: "Google's newest image model — sharper detail and precise object edits",
   },
-  "gpt-image-2": {
-    label: "GPT Image 2",
-    blurb: "OpenAI's image model — strong text rendering and precise edits",
+  "gpt-image-2.6": {
+    label: "GPT Image 2.6",
+    blurb: "OpenAI's image model (Sunburst) — strong text rendering and precise edits",
   },
 };
+
+// Models no longer offered in the switch but still present in old history rows.
+const LEGACY_MODEL_LABELS: Record<string, string> = {
+  "nano-banana-2": "Nano Banana 2",
+  "gpt-image-2": "GPT Image 2",
+};
+
+function modelLabel(model: string): string {
+  return MODEL_INFO[model as ModelKey]?.label ?? LEGACY_MODEL_LABELS[model] ?? model;
+}
 
 let nextId = 0;
 
@@ -714,7 +724,7 @@ export default function Home() {
                 <div className="spinner" />
                 <p>
                   {pendingMine.length === 1
-                    ? `${MODEL_INFO[pendingMine[0].model as ModelKey]?.label ?? pendingMine[0].model} is painting your image…`
+                    ? `${modelLabel(pendingMine[0].model)} is painting your image…`
                     : `${pendingMine.length} generations in progress…`}
                 </p>
               </div>
@@ -811,7 +821,7 @@ export default function Home() {
                   </p>
                   <div className="history-meta">
                     <span className="history-model">
-                      {MODEL_INFO[item.model as ModelKey]?.label ?? item.model}
+                      {modelLabel(item.model)}
                     </span>
                     {item.resolution && (
                       <span className="history-res">{item.resolution}</span>
@@ -923,8 +933,7 @@ export default function Home() {
 
             <div className="modal-meta">
               <span className="modal-model">
-                {MODEL_INFO[selected.model as ModelKey]?.label ??
-                  selected.model}
+                {modelLabel(selected.model)}
               </span>
               {selected.resolution && (
                 <span className="modal-res">{selected.resolution}</span>

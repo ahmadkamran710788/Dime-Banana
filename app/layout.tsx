@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Nano Banana Studio",
-  description: "AI image generation and editing with Nano Banana Pro & Nano Banana 2",
+  description: "AI image generation and editing with Nano Banana Pro, Nano Banana 3 & GPT Image 2.6",
 };
 
 export const viewport: Viewport = {
