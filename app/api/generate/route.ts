@@ -15,9 +15,24 @@ export const maxDuration = 300;
 
 type ImageInput = { data: string; mimeType: string };
 
+// UI model key -> Gemini API model id.
+// Nano Banana 3 is paid-tier only (no free tier) on the Gemini API.
 const GEMINI_MODELS: Record<string, string> = {
-  "nano-banana-pro": "gemini-3-pro-image-preview",
-  "nano-banana-2": "gemini-3.1-flash-image",
+  "nano-banana-pro": "gemini-3-pro-image",
+  "nano-banana-3": "gemini-nano-banana-3",
+  // Legacy key: no longer offered in the UI, kept so "Retry" on old failed
+  // history rows still works. gemini-3.1-flash-image is deprecated; Google
+  // points to nano-banana-2.1 as its replacement.
+  "nano-banana-2": "gemini-nano-banana-2.1",
+};
+
+// UI model key -> OpenAI API model id. GPT Image 2.6 ships as two models:
+// "sunburst" (detailed work, OpenAI's default for edits) and "flare" (fast
+// iteration). gpt-image-2 is deprecated and shuts down on Feb 10, 2027.
+const OPENAI_MODELS: Record<string, string> = {
+  "gpt-image-2.6": "gpt-image-2.6-sunburst",
+  // Legacy key, kept for retrying old failed history rows.
+  "gpt-image-2": "gpt-image-2.6-sunburst",
 };
 
 const MAX_ATTEMPTS = 3;
@@ -48,7 +63,7 @@ const GEMINI_BLOCK_REASONS: Record<string, string> = {
 };
 
 const PEOPLE_HINT =
-  "Gemini often declines images of real people, especially children. Try GPT Image 2, different reference photos, or a rephrased prompt.";
+  "Gemini often declines images of real people, especially children. Try GPT Image 2.6, different reference photos, or a rephrased prompt.";
 
 function inspectGeminiResponse(data: any): ProviderResult {
   const block = data?.promptFeedback?.blockReason;
@@ -112,10 +127,13 @@ async function generateGemini(
   }));
   parts.push({ text: prompt });
 
-  const body: Record<string, unknown> = { contents: [{ parts }] };
-  if (resolution === "2K" || resolution === "4K") {
-    body.generationConfig = { imageConfig: { imageSize: resolution } };
-  }
+  // imageSize is always sent explicitly: the default differs between
+  // models (Nano Banana 3 docs disagree on whether it is 1K or 2K), so
+  // "1K" must be stated to actually get a 1K image.
+  const body: Record<string, unknown> = {
+    contents: [{ parts }],
+    generationConfig: { imageConfig: { imageSize: resolution } },
+  };
   const payload = JSON.stringify(body);
 
   let last: ProviderResult = { error: "Generation failed.", retryable: true };
@@ -150,14 +168,16 @@ async function generateGemini(
   return last;
 }
 
-// gpt-image-2 takes explicit WIDTHxHEIGHT (longest edge ≤ 3840, ~8.3MP budget),
-// so 2K/4K map to the standard 16:9 QHD / UHD sizes.
+// GPT Image 2.6 takes explicit WIDTHxHEIGHT (edges multiples of 16, longest
+// edge ≤ 3840, 655,360–8,294,400 px total), so 2K/4K map to the standard
+// 16:9 QHD / UHD sizes.
 const OPENAI_SIZES: Record<string, string> = {
   "2K": "2560x1440",
   "4K": "3840x2160",
 };
 
 async function generateOpenAI(
+  modelId: string,
   prompt: string,
   images: ImageInput[],
   resolution: string
@@ -167,7 +187,7 @@ async function generateOpenAI(
 
   const size = OPENAI_SIZES[resolution] ?? "auto";
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const res = await requestOpenAI(apiKey, prompt, images, size);
+    const res = await requestOpenAI(apiKey, modelId, prompt, images, size);
     const data = await res.json().catch(() => null);
     if (res.ok) {
       const b64 = data?.data?.[0]?.b64_json;
@@ -176,7 +196,7 @@ async function generateOpenAI(
     }
     const retryable = res.status === 429 || res.status >= 500;
     const error = data?.error?.message || `Generation failed (HTTP ${res.status}).`;
-    console.warn(`openai attempt ${attempt}/${MAX_ATTEMPTS} failed: HTTP ${res.status} ${error}`);
+    console.warn(`openai ${modelId} attempt ${attempt}/${MAX_ATTEMPTS} failed: HTTP ${res.status} ${error}`);
     if (!retryable || attempt === MAX_ATTEMPTS) {
       return { error, status: res.status, retryable };
     }
@@ -187,6 +207,7 @@ async function generateOpenAI(
 
 async function requestOpenAI(
   apiKey: string,
+  modelId: string,
   prompt: string,
   images: ImageInput[],
   size: string
@@ -198,7 +219,7 @@ async function requestOpenAI(
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       // JPEG output keeps the response under Vercel's 4.5 MB limit (PNGs can exceed it)
       body: JSON.stringify({
-        model: "gpt-image-2",
+        model: modelId,
         prompt,
         size,
         output_format: "jpeg",
@@ -207,7 +228,7 @@ async function requestOpenAI(
     });
   } else {
     const form = new FormData();
-    form.append("model", "gpt-image-2");
+    form.append("model", modelId);
     form.append("prompt", prompt);
     form.append("size", size);
     form.append("output_format", "jpeg");
@@ -251,10 +272,11 @@ async function markFailed(id: string, message: string) {
 async function runGeneration(job: Job) {
   const { id, prompt, model, images, resolution } = job;
   try {
-    const result =
-      model === "gpt-image-2"
-        ? await generateOpenAI(prompt, images, resolution)
-        : await generateGemini(GEMINI_MODELS[model], prompt, images, resolution);
+    const result = OPENAI_MODELS[model]
+      ? await generateOpenAI(OPENAI_MODELS[model], prompt, images, resolution)
+      : GEMINI_MODELS[model]
+        ? await generateGemini(GEMINI_MODELS[model], prompt, images, resolution)
+        : ({ error: `Unknown model "${model}".`, status: 400, retryable: false } as const);
 
     if ("error" in result) {
       await markFailed(id, result.error);
@@ -365,7 +387,7 @@ export async function POST(req: NextRequest) {
     if (!prompt || typeof prompt !== "string") {
       return NextResponse.json({ error: "A prompt is required." }, { status: 400 });
     }
-    if (model === "gpt-image-2") {
+    if (OPENAI_MODELS[model]) {
       if (!process.env.OPENAI_API_KEY)
         return NextResponse.json({ error: "Server is missing OPENAI_API_KEY." }, { status: 500 });
     } else if (GEMINI_MODELS[model]) {
